@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FrameLab · Shadow Mode</title>
+<style>
+:root{color-scheme:dark;--mint:#71eed0;--muted:#a3b4c7;--line:#29384a}
+*{box-sizing:border-box}
+body{margin:auto;padding:3vw 4vw;max-width:1600px;background:#0a1019;color:#eef5fc;font:15px/1.55 system-ui}
+header,.row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid var(--line);padding-bottom:16px;letter-spacing:2px;font-size:12px}
+header b{font-size:16px}header span,strong{color:var(--mint)}
+h1{font-size:clamp(29px,4vw,45px);margin:22px 0 0;letter-spacing:-1px}
+h2{font-size:18px;margin:0 0 14px}
+p,small,footer{color:var(--muted)}p{margin:6px 0 15px}
+section,.card{background:#111c2a;border:1px solid var(--line);border-radius:13px;padding:20px;min-width:0}
+section,.grid{margin-top:16px}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr))}
+.card{padding:15px 19px;color:var(--muted);font-size:13px}
+.card b{display:block;font-size:26px;color:white;font-variant-numeric:tabular-nums}
+input,select,button{font:inherit;border:1px solid #405571;border-radius:7px;padding:10px 13px}
+input,select{display:block;width:100%;background:#0a131f;color:white;margin-top:6px}
+label{color:#b6c7d9;font-size:14px;min-width:0}
+button{background:var(--mint);color:#071b17;font-weight:650;cursor:pointer;border:0}
+button:hover{filter:brightness(1.13)}button:disabled{opacity:.6;cursor:wait}
+#again{background:#203349;color:#c2e3fd}
+#message{color:#ffbea6;white-space:pre-wrap;overflow-wrap:anywhere}
+.scroll{overflow:auto}
+table{width:100%;font:13px ui-monospace,monospace;text-align:right;border-collapse:collapse;white-space:nowrap}
+td,th{padding:12px 9px;border-bottom:1px solid var(--line)}
+thead th{font-weight:500;color:var(--muted)}tr>:first-child{position:sticky;left:0;text-align:left;background:#111c2a}
+tbody tr:hover td{background:#1b3042}
+#scores tbody tr:first-child{color:var(--mint)}
+.charts{display:grid;grid-template-columns:3fr 2fr;gap:14px}
+svg{width:100%;height:185px;background:repeating-linear-gradient(#294057 0 1px,transparent 1px 25%)}
+#legend{display:flex;gap:12px;flex-wrap:wrap;font-size:13px;margin-top:10px}
+.bars{display:grid;grid-template-columns:70px 1fr 66px;gap:9px;align-items:center;font-size:13px}
+.bars i{height:7px;display:block;margin:3px 0;border-radius:4px}
+.bars div{background:#0c1521}
+#context{overflow-wrap:anywhere}footer{margin-top:24px;font-size:13px}
+@media(max-width:850px){.charts{display:block}section{padding:15px}}
+</style>
+<header><b>▰ FRAMELAB</b><span>PHASE 03 / CACHE VALIDATION</span></header>
+<main>
+<div class="row"><h1 id="title">Shadow Mode</h1><button id="again" hidden>Analyze another trace</button></div>
+<p id="context">Replay a file access trace to compare predictions and simulated cache budgets.</p>
+<section id="picker" hidden>
+<h2>Import a session</h2>
+<form id="form">
+<div class="grid">
+<label>Game<input required name="game" maxlength="120" placeholder="Game title"></label>
+<label>Scenario<input required name="scenario" maxlength="120" placeholder="Level or route"></label>
+<label>Mode<select name="mode">
+<option value="shadow">Shadow</option><option value="learning">Learning</option>
+<option value="assisted">Assisted · simulation</option><option value="adaptive">Adaptive · simulation</option>
+<option value="benchmark">Benchmark</option>
+</select></label>
+</div>
+<div class="grid">
+<label>Metadata trace<input required type="file" name="trace" accept=".jsonl,.csv,.json"></label>
+<label>Process name for Process Monitor CSV<input name="process" placeholder="Game.exe"></label>
+</div>
+<p>Choose an ordered JSONL trace, a Process Monitor CSV export or a saved FrameLab JSON report. Select only metadata files. Processing stays on this computer.</p>
+<button id="run">Analyze trace →</button>
+</form>
+</section>
+<div role="status" id="message"></div>
+<div id="report" hidden>
+<div class="grid" id="stats"></div>
+<section><strong id="advice"></strong><div id="arms"></div></section>
+<div id="analysis">
+<div class="charts">
+<section>
+<h2>Recall history</h2><small id="range"></small>
+<svg role="img" aria-label="Cumulative recall from zero to 100 percent by read number" viewBox="0 0 1000 160" preserveAspectRatio="none" id="chart"></svg>
+<div id="legend"></div>
+</section>
+<section><h2>Cache coverage by budget</h2>
+<p><span style="color:#71eed0">● FIFO</span> &nbsp; <span style="color:#77b9ff">● LRU</span> &nbsp; Best of both shown at right</p>
+<div class="bars" id="bars"></div></section>
+</div>
+<section><h2>Prediction accuracy</h2>
+<p>Ranked by F1 against the next exact file region. Pending forecasts are excluded from precision.</p>
+<div class="scroll" id="scores"></div></section>
+<section><h2>Timing and estimated traffic</h2>
+<p>Predictable stutters count frames of at least 33 ms with a correctly predicted read. Coincidence does not establish causation.</p>
+<div class="scroll" id="timing"></div></section>
+<section><h2>Hybrid cache simulation</h2><div class="scroll" id="cache"></div></section>
+</div>
+</div>
+</main>
+<footer>Metadata only · Physical prefetching is off in every mode. Only controlled A/B benchmarks can establish performance benefits.</footer>
+<script>
+const el=id=>document.getElementById(id), pct=x=>(100*x).toFixed(2)+'%'
+const mb=x=>(x/1048576).toFixed(4), fmt=x=>x.toLocaleString()
+const colors=['#71eed0','#ffab70','#c19fff','#77b9ff','#ff819a','#ffe876']
+function add(parent,tag,text=''){
+ const node=document.createElement(tag)
+ node.textContent=text
+ parent.append(node)
+ return node
+}
+function table(id,headers,rows){
+ el(id).replaceChildren()
+ const t=add(el(id),'table'), head=add(add(t,'thead'),'tr'), body=add(t,'tbody')
+ for(const h of headers.split('|')) add(head,'th',h).scope='col'
+ for(const cells of rows){
+  const row=add(body,'tr')
+  add(row,'th',cells[0]).scope='row'
+  for(const x of cells.slice(1)) add(row,'td',x)
+ }
+}
+function charts(r){
+ const h=r.history, first=h[0]?.[0], last=h.at(-1)?.[0]
+ el('chart').replaceChildren()
+ el('legend').replaceChildren()
+ el('range').textContent='Reads '+(first??0)+'–'+(last??0)+' · 0–100%'
+ r.names.forEach((name,i)=>{
+  const line=document.createElementNS('http://www.w3.org/2000/svg','polyline')
+  line.setAttribute('fill','none')
+  line.setAttribute('stroke',colors[i])
+  line.setAttribute('stroke-width','2')
+  line.setAttribute('points',h.map(row=>[1000*(row[0]-first)/(last-first||1),159-158*row[i+1]].join(',')).join(' '))
+  el('chart').append(line)
+  add(el('legend'),'span','● '+name).style.color=colors[i]
+ })
+ const bars=el('bars')
+ bars.replaceChildren()
+ for(const size of new Set(r.budgets.map(b=>b.mb))){
+  const items=r.budgets.filter(b=>b.mb===size)
+  add(bars,'span',size>=1024?size/1024+' GiB':size+' MiB')
+  const track=add(bars,'div')
+  for(const b of items){
+   const bar=add(track,'i')
+   bar.style.background=b.policy==='FIFO'?colors[0]:colors[3]
+   bar.style.width=pct(b.coverage)
+   bar.title=b.policy+' '+pct(b.coverage)
+  }
+  add(bars,'span',pct(Math.max(...items.map(b=>b.coverage))))
+ }
+}
+let timer
+function picker(){
+ clearTimeout(timer)
+ el('picker').hidden=false
+ el('report').hidden=el('again').hidden=true
+ el('title').textContent='Shadow Mode'
+ el('context').textContent='Replay a file access trace to compare predictions and simulated cache budgets.'
+}
+function render(r){
+ const b=r.recommendation
+ el('report').hidden=false
+ el('again').hidden=!!r.live
+ el('picker').hidden=true
+ el('title').textContent=r.mode[0].toUpperCase()+r.mode.slice(1)+' Mode'
+ el('context').textContent=[r.game,r.scenario,r.status].filter(Boolean).join('  /  ')
+ el('stats').replaceChildren()
+ const card=(name,value)=>add(add(el('stats'),'div',name),'b',value).parentNode.className='card'
+ card('Observed reads',fmt(r.reads))
+ card('Storage-correlated stutters',fmt(r.storage_stutters))
+ card('Processing per read',r.reads?r.overhead_us.toFixed(2)+' µs':'—')
+ el('analysis').hidden=['learning','benchmark'].includes(r.mode)
+ el('arms').textContent=''
+ if(r.mode==='benchmark'){
+  el('advice').textContent=Object.keys(r.benchmark).length===2?'Both arms present. Verify that workloads and settings were controlled.':'Include enabled and disabled frame samples for comparison.'
+  el('arms').textContent=Object.entries(r.benchmark).map(([k,v])=>k+' · '+fmt(v.frames)+' frames · median '+v.median_ms+' ms').join(' / ')
+  return
+ }
+ if(r.mode==='learning'){
+  el('advice').textContent='Learning collects access patterns. Replay this workload in Shadow Mode to evaluate forecasts.'
+  return
+ }
+ card('Top algorithm by F1',r.algorithms[0]?.f1?r.algorithms[0].name:'—')
+ el('advice').textContent=b?'Trial candidate · '+b.mb+' MiB '+b.policy+' · '+pct(b.coverage)+' coverage. This is the smallest budget reaching 95% of the best simulated coverage. Validate on more runs before a controlled trial.':'Collect more Shadow Mode data before choosing a budget.'
+ table('scores','Algorithm|F1|Predicted|Pending|Correct|Incorrect|Missed|Precision|Recall',r.algorithms.map(a=>[a.name,pct(a.f1),fmt(a.predicted),fmt(a.pending),fmt(a.correct),fmt(a.incorrect),fmt(a.missed),pct(a.precision),pct(a.recall)]))
+ table('timing','Algorithm|Mean lead ms|Median lead ms|Useful MiB|Wasted MiB|MiB/s|Predictable stutters',r.algorithms.map(a=>[a.name,a.correct?a.mean_ms.toFixed(3):'—',a.median_ms?.toFixed(3)??'—',mb(a.useful),mb(a.wasted),a.bytes_per_s==null?'—':mb(a.bytes_per_s),fmt(a.predictable)]))
+ table('cache','Budget MiB|Policy|Coverage|Occupied MiB|Peak MiB|Loaded MiB',r.budgets.map(c=>[c.mb,c.policy,pct(c.coverage),mb(c.occupied),mb(c.peak),mb(c.loaded)]))
+ charts(r)
+}
+async function update(){
+ try{
+  const response=await fetch('/report',{cache:'no-store'})
+  if(!response.ok) throw Error(await response.text())
+  const r=await response.json()
+  if(!r.mode) return picker()
+  render(r)
+  if(r.status==='Observing'||r.status==='Replaying') timer=setTimeout(update,1000)
+ }catch(e){el('message').textContent=e.message}
+}
+el('again').onclick=picker
+const form=el('form')
+form.elements.trace.onchange=()=>form.elements.process.required=/\.csv$/i.test(form.elements.trace.value)
+form.onsubmit=async event=>{
+ event.preventDefault()
+ const {game,scenario,mode,process,trace}=Object.fromEntries(new FormData(form))
+ const meta={game:game.trim(),scenario:scenario.trim(),mode,process:/\.csv$/i.test(trace.name)?process.trim():''}
+ el('run').disabled=true
+ el('message').textContent='Analyzing trace…'
+ try{
+  if(!meta.game||!meta.scenario) throw Error('Enter a game and scenario.')
+  if(/\.json$/i.test(trace.name)){
+   const saved=JSON.parse(await trace.text())
+   if(!Array.isArray(saved.algorithms)||saved.status!=='Complete') throw Error('Expected a completed FrameLab report.')
+   el('message').textContent=''
+   render({...saved,live:false})
+   return
+  }
+  const body=new Blob([JSON.stringify(meta)+'\n',trace])
+  const response=await fetch('/run',{method:'POST',headers:{'X-FrameLab':'1'},body})
+  if(!response.ok) throw Error(await response.text())
+  el('message').textContent=''
+  await update()
+ }catch(e){el('message').textContent=e.message}
+ finally{el('run').disabled=false}
+}
+update()
+</script>
+</html>

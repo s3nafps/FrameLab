@@ -1,0 +1,19 @@
+[package]
+name="framelab"
+version="0.1.0"
+edition="2021"
+rust-version="1.88"
+
+[dependencies]
+serde_json="1"
+serde={version="1",features=["derive"]}
+csv="1"
+tiny_http="0.12"
+lru="0.12"
+
+[profile.release]
+strip=true
+
+[target.'cfg(windows)'.dependencies]
+ferrisetw = "1.2"
+ctrlc = "3.4"

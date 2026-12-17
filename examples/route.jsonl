@@ -1,0 +1,6 @@
+{"us":1000,"file":"example.pak","offset":0,"size":4096}
+{"us":2000,"file":"example.pak","offset":4096,"size":4096}
+{"us":4000,"file":"example.pak","offset":8192,"size":4096}
+{"us":7000,"file":"example.pak","offset":12288,"size":4096}
+{"us":40000,"frame_us":40000}
+{"us":50000,"file":"example.pak","offset":0,"size":4096}
