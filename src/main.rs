@@ -1,6 +1,14 @@
 #[cfg(windows)]
 mod capture;
 mod engine;
+#[cfg(any(windows, test))]
+mod experiment;
+#[cfg(windows)]
+mod gui;
+#[cfg(any(windows, test))]
+mod prefetch;
+#[cfg(windows)]
+use experiment::session;
 mod procmon;
 
 use engine::{now, Engine, Event, Mode};
@@ -27,10 +35,7 @@ struct Config {
     process: String,
 }
 
-fn analyze(input: impl Read, config: Config, live: bool, output: &Snapshot) -> Result<()> {
-    if config.game.trim().is_empty() || config.scenario.trim().is_empty() {
-        return Err("Game and scenario required".into());
-    }
+fn session_path() -> Result<std::path::PathBuf> {
     let dir = std::path::PathBuf::from(
         env::var_os("FRAMELAB_DATA_ROOT")
             .or_else(|| env::var_os("LOCALAPPDATA"))
@@ -40,6 +45,14 @@ fn analyze(input: impl Read, config: Config, live: bool, output: &Snapshot) -> R
     .join(".framelab");
     fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}-{}", now(), std::process::id()));
+    Ok(path)
+}
+
+fn analyze(input: impl Read, config: Config, live: bool, output: &Snapshot) -> Result<()> {
+    if config.game.trim().is_empty() || config.scenario.trim().is_empty() {
+        return Err("Game and scenario required".into());
+    }
+    let path = session_path()?;
     let mut journal = BufWriter::new(File::create_new(path.with_extension("jsonl"))?);
     writeln!(journal, "{}", json!({"session":config,"live":live}))?;
     let mut engine = Engine::new(journal, config.mode, live);
@@ -125,9 +138,22 @@ fn serve(output: Snapshot, live: bool) -> Result<()> {
     eprintln!("FrameLab running at {url}. Press Ctrl+C to quit.");
     #[cfg(windows)]
     {
-        std::process::Command::new("rundll32.exe")
-            .args(["url.dll,FileProtocolHandler", &url])
-            .spawn()?;
+        use std::ptr::{null, null_mut};
+        let target: Vec<_> = url.encode_utf16().chain([0]).collect();
+        // The URL comes only from our listener address. Use the registered browser.
+        let result = unsafe {
+            windows_sys::Win32::UI::Shell::ShellExecuteW(
+                null_mut(),
+                null(),
+                target.as_ptr(),
+                null(),
+                null(),
+                1,
+            )
+        };
+        if result as usize <= 32 {
+            eprintln!("Open {url} in your browser.");
+        }
     }
     for mut req in server.incoming_requests() {
         let header = |name: &'static str| {
@@ -174,7 +200,19 @@ fn serve(output: Snapshot, live: bool) -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let snapshot = Arc::new(Mutex::new(json!({})));
+    #[cfg(windows)]
     if args.is_empty() {
+        // Detach a console created for double-click launch, preserve an existing terminal.
+        unsafe {
+            use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+            let mut ids = [0; 2];
+            if GetConsoleProcessList(ids.as_mut_ptr(), 2) == 1 {
+                FreeConsole();
+            }
+        }
+        return gui::run();
+    }
+    if args.is_empty() || args == ["dashboard"] {
         return serve(snapshot, false);
     }
     if args.len() < 3 || !matches!(args[0].as_str(), "live" | "replay" | "capture") {
@@ -200,6 +238,9 @@ fn main() -> Result<()> {
             args.get(5).cloned().unwrap_or_default()
         },
     };
+    if live && !config.process.is_empty() && mode == Mode::Benchmark {
+        return Err("Use the Windows session window to consent to timed prefetch trials".into());
+    }
     if live {
         let mut initial = Engine::new(io::sink(), mode, true).report();
         initial["status"] = json!("Observing");

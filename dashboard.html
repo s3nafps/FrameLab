@@ -89,7 +89,7 @@ svg{width:100%;height:185px;background:repeating-linear-gradient(#294057 0 1px,t
 </div>
 </div>
 </main>
-<footer>Metadata only · Physical prefetching is off in every mode. Only controlled A/B benchmarks can establish performance benefits.</footer>
+<footer>Trace replay never prefetches. Native sessions can perform consented reads. Only controlled A/B benchmarks can establish performance benefits.</footer>
 <script>
 const el=id=>document.getElementById(id), pct=x=>(100*x).toFixed(2)+'%'
 const mb=x=>(x/1048576).toFixed(4), fmt=x=>x.toLocaleString()
@@ -159,11 +159,16 @@ function render(r){
  card('Observed reads',fmt(r.reads))
  card('Storage-correlated stutters',fmt(r.storage_stutters))
  card('Processing per read',r.reads?r.overhead_us.toFixed(2)+' µs':'—')
+ if(r.physical){
+  card('Prefetch reads',fmt(r.physical.reads))
+  card('Prefetch MiB',mb(r.physical.bytes))
+  card('Rejected / dropped / failed',[r.physical.rejected,r.physical.dropped,r.physical.failed].join(' / '))
+ }
  el('analysis').hidden=['learning','benchmark'].includes(r.mode)
  el('arms').textContent=''
  if(r.mode==='benchmark'){
-  el('advice').textContent=Object.keys(r.benchmark).length===2?'Both arms present. Verify that workloads and settings were controlled.':'Include enabled and disabled frame samples for comparison.'
-  el('arms').textContent=Object.entries(r.benchmark).map(([k,v])=>k+' · '+fmt(v.frames)+' frames · median '+v.median_ms+' ms').join(' / ')
+  el('advice').textContent=r.periods?'OFF / ON / ON / OFF · Prefetch bytes per completed period '+r.periods.bytes.join(' / ')+'. Review DXGI submission timing and cache carryover.':Object.keys(r.benchmark).length===2?'Both arms present. Verify that workloads and settings were controlled.':'Include enabled and disabled frame samples for comparison.'
+  el('arms').textContent=Object.entries(r.benchmark).map(([k,v])=>k+' · '+fmt(v.frames)+' frames · median '+v.median_ms+' ms'+(v.p99_ms!=null?' · p99 '+v.p99_ms+' ms · '+v.spikes+' spikes':'')).join(' / ')
   return
  }
  if(r.mode==='learning'){
@@ -200,7 +205,7 @@ form.onsubmit=async event=>{
   if(!meta.game||!meta.scenario) throw Error('Enter a game and scenario.')
   if(/\.json$/i.test(trace.name)){
    const saved=JSON.parse(await trace.text())
-   if(!Array.isArray(saved.algorithms)||saved.status!=='Complete') throw Error('Expected a completed FrameLab report.')
+   if(!Array.isArray(saved.algorithms)||!saved.status||!Array.isArray(saved.budgets)) throw Error('Expected a completed FrameLab report.')
    el('message').textContent=''
    render({...saved,live:false})
    return

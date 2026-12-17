@@ -171,6 +171,9 @@ pub struct Engine<W> {
     mode: Mode,
     live: bool,
     files: HashMap<String, usize>,
+    paths: Vec<String>,
+    candidate: Option<Region>,
+    backoff_until: u64,
     edges: HashMap<Region, Popularity>,
     freq: Popularity,
     recent: VecDeque<(Region, u64)>,
@@ -192,6 +195,9 @@ impl<W: Write> Engine<W> {
             mode,
             live,
             files: Default::default(),
+            paths: Vec::new(),
+            candidate: None,
+            backoff_until: 0,
             edges: Default::default(),
             freq: Default::default(),
             recent: Default::default(),
@@ -214,6 +220,7 @@ impl<W: Write> Engine<W> {
         }
     }
     pub fn observe(&mut self, event: Event) -> io::Result<()> {
+        self.candidate = None;
         let start = Instant::now();
         let t = match event {
             Event::Read { us, .. } | Event::Frame { us, .. } => us,
@@ -230,6 +237,7 @@ impl<W: Write> Engine<W> {
                 }
                 let id = self.files.len();
                 if !self.files.contains_key(&file) {
+                    self.paths.push(file.clone());
                     writeln!(self.log, "{}", json!({"file":file,"id":id}))?
                 }
                 let file = *self.files.entry(file).or_insert(id);
@@ -238,6 +246,9 @@ impl<W: Write> Engine<W> {
             Event::Frame { frame_us, arm, .. } => {
                 if frame_us == 0 {
                     return Err(io::Error::other("invalid frame duration"));
+                }
+                if self.mode == Mode::Adaptive && frame_us >= 33000 {
+                    self.backoff_until = t.saturating_add(500_000);
                 }
                 if self.mode == Mode::Benchmark {
                     let a = arm
@@ -307,7 +318,7 @@ impl<W: Write> Engine<W> {
             self.recent.pop_front();
         }
         self.recent.push_back((r, t));
-        if matches!(self.mode, Mode::Learning | Mode::Benchmark) {
+        if self.mode == Mode::Learning {
             return Ok(());
         }
         let mut choices = [
@@ -341,8 +352,8 @@ impl<W: Write> Engine<W> {
         choices[5] = Some(hybrid);
         let confidence = self.scores[5].weight;
         let admit = match self.mode {
-            Mode::Assisted => confidence >= 0.9,
-            Mode::Adaptive => confidence >= (1. - confidence / 2.).max(0.6),
+            Mode::Assisted | Mode::Benchmark => confidence >= 0.9,
+            Mode::Adaptive => t >= self.backoff_until && confidence >= 0.70,
             _ => true,
         };
         writeln!(
@@ -365,6 +376,20 @@ impl<W: Write> Engine<W> {
             }
         }
         if admit {
+            if self.live && matches!(self.mode, Mode::Assisted | Mode::Adaptive | Mode::Benchmark) {
+                // Scale the read ceiling with recent accuracy, never extend a predicted range.
+                let cap = if self.mode != Mode::Adaptive || confidence >= 0.9 {
+                    256 * 1024
+                } else if confidence >= 0.8 {
+                    128 * 1024
+                } else {
+                    64 * 1024
+                };
+                self.candidate = Some(Region {
+                    size: hybrid.size.min(cap),
+                    ..hybrid
+                });
+            }
             for c in &mut self.caches {
                 c.admit(hybrid, issued)
             }
@@ -384,6 +409,11 @@ impl<W: Write> Engine<W> {
             );
         }
         Ok(())
+    }
+    #[cfg(any(windows, test))]
+    pub fn candidate(&self) -> Option<(&str, u64, u64)> {
+        self.candidate
+            .map(|r| (self.paths[r.file].as_str(), r.offset, r.size))
     }
     pub fn report(&self) -> Value {
         let mut history = self.history.clone();
@@ -423,7 +453,12 @@ impl<W: Write> Engine<W> {
         let arms: HashMap<_, _> = self
             .arms
             .iter()
-            .map(|(k, v)| (k, json!({"frames":v.len(),"median_ms":median(v)})))
+            .map(|(k,v)|{
+            let mut sorted=v.clone();
+            sorted.sort_unstable();
+            let p99=sorted[(sorted.len()*99).div_ceil(100)-1] as f64/1000.;
+            (k,json!({"frames":v.len(),"median_ms":median(v),"p99_ms":p99,"spikes":v.iter().filter(|&&us|us>=33000).count()}))
+        })
             .collect();
         json!({"mode":self.mode,"reads":self.n,"storage_stutters":self.stutters,"overhead_us":self.cost/self.n.max(1) as f64,"algorithms":rows,"budgets":budgets,"recommendation":pick,"history":history,"names":NAMES,"benchmark":arms})
     }

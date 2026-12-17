@@ -1,85 +1,101 @@
-# FrameLab · Phase 3
+# FrameLab
 
-Shadow Mode is the default validation step before any physical prefetch work.
-All five modes process metadata only. The Rust application never opens the
-asset paths named in a trace. Journals and reports **do** write to disk.
+**Can a game’s next asset read be predicted early enough to help?** FrameLab records file requests and frame timing on Windows, compares six prediction algorithms, and estimates how much memory their predictions would need. Start in **Shadow Mode** to study a workload without preloading assets.
 
-## Windows x64
+[**Download portable EXE**](https://github.com/s3nafps/FrameLab/releases/download/v0.2.0/FrameLab.exe) · [**Download installer**](https://github.com/s3nafps/FrameLab/releases/download/v0.2.0/FrameLab-Setup.exe) · [Release notes](https://github.com/s3nafps/FrameLab/releases/tag/v0.2.0) · [SHA-256 checksums](https://github.com/s3nafps/FrameLab/releases/download/v0.2.0/SHA256SUMS)
 
-Run FrameLab.exe directly or run FrameLab-Setup.exe for a per-user install
-with a Start menu shortcut and uninstaller. The executable opens the dashboard
-in the default browser and serves it on IPv4 loopback. Keep the console open.
-Import a JSONL file, an English UTF-8 Process Monitor CSV with Time of Day
-and process name, or a saved JSON report. Use examples/route.jsonl for a
-synthetic smoke test. Reports and journals are retained under
-%LOCALAPPDATA%\.framelab (Linux uses ~/.framelab, cloud env.sh uses target/.framelab). Journals may contain
-sensitive file paths. Delete them manually when no longer needed.
+Windows x64 · Rust · v0.2.0 experimental build · Unsigned
 
-For live Windows capture, run from a terminal with permission to start an
-ETW session. Replace 1234 with the target PID and begin before loading the
-level. Stop capture with Ctrl+C, then close the console after review.
+![Shadow Mode dashboard showing prediction recall over time and simulated coverage at six cache sizes](docs/dashboard.png)
 
-    .\FrameLab.exe capture "Game" "Level one" 1234
+*This example uses synthetic sequential and random reads. The recommended budget applies only to that trace. Simulated coverage does not establish an FPS or stutter improvement.*
 
-The built-in Microsoft-Windows-Kernel-File consumer tracks opens and read
-requests by PID. Pre-existing handles, unresolved names, late events, ETW
-loss and memory-mapped I/O can reduce visibility. Stop before PID reuse.
-The capture writes a reusable .trace.jsonl file. ETW buffering can make
-predictions too late. Capture alone supplies no frames. For frame correlation,
-feed an ordered stream from a producer combining reads and frame end events,
-or replay a merged trace. A read may be serviced by the OS cache. A spike
-with a read is temporal correlation only, never proof of a disk stall.
+## Choose a download
 
-## Command line
+| File | When to use it |
+| --- | --- |
+| [FrameLab.exe](https://github.com/s3nafps/FrameLab/releases/download/v0.2.0/FrameLab.exe) | Run the native Windows app directly. No installation needed. |
+| [FrameLab-Setup.exe](https://github.com/s3nafps/FrameLab/releases/download/v0.2.0/FrameLab-Setup.exe) | Install for your Windows account with a Start menu shortcut and uninstaller. |
+| [Sample trace](https://github.com/s3nafps/FrameLab/releases/download/v0.2.0/route.jsonl) | Explore the dashboard without a game or live tracing privileges. |
 
-    framelab live GAME SCENARIO [MODE]
-    framelab replay GAME SCENARIO FILE [MODE] [PROCESS.EXE]
-    framelab capture GAME SCENARIO PID [MODE]
+Both executables are unsigned. Windows may display a warning. Verify the download before running it.
 
-Live accepts newline-delimited UTF-8 JSON on standard input. Use Unix
-microseconds in live mode and monotonically ordered microseconds on a common
-clock for replay. File identities are case sensitive. Offsets and sizes are
-bytes. Frame timestamps mark frame end. Use consecutive, nonoverlapping frames.
+<details>
+<summary>Check a download with PowerShell</summary>
 
-    {"us":1000,"file":"pack.bin","offset":0,"size":4096}
-    {"us":40000,"frame_us":40000,"arm":"disabled"}
+Open PowerShell in your download folder. Run the command for the file you chose and compare the full hash with [SHA256SUMS](https://github.com/s3nafps/FrameLab/releases/download/v0.2.0/SHA256SUMS).
 
-* learning records access patterns and a replayable trace.
-* shadow evaluates six online models and simulates hybrid cache admission.
-* assisted simulates admission at a 90% exponentially weighted hit score.
-* adaptive adjusts simulated admission using recent hybrid errors.
-* benchmark summarizes externally measured enabled and disabled frame
-  samples labeled with arm. Only controlled, matched A/B runs can establish
-  performance changes. FrameLab never enables caching itself.
+```powershell
+Get-FileHash .\FrameLab.exe -Algorithm SHA256
+Get-FileHash .\FrameLab-Setup.exe -Algorithm SHA256
+```
 
-Each run starts cold for its game and scenario. Models forecast the next
-exact (file, offset, size) tuple. Sequential advances one read length,
-frequency selects the most common region, recency repeats the last,
-first-order Markov uses the most common successor and time series
-extrapolates velocity over three samples. Hybrid votes by recent accuracy.
-Scoring precedes training. Live issuance is timed after flushing the forecast.
-Replay uses the trigger time and assumes zero computation and transfer delay.
-Equal-time or earlier requests cannot score. The last prediction stays
-pending. Recall includes the cold first read. Rankings use F1. A frame of at
-least 33 ms with observed reads in the frame (up to 10 seconds of lookback)
-counts once. Processing time includes engine logging, excluding ingestion,
-report generation and rendering.
+A matching hash verifies that the file matches the published build. It does not verify the publisher’s identity.
+</details>
 
-Simulated FIFO and LRU caches retain exact regions across requests. Distinct
-overlapping ranges are counted separately. Volumes per algorithm count
-resolved predictions, while cache loaded bytes exclude resident duplicates.
-The recommendation is the smallest capacity attaining at least 95% of the
-best measured coverage, breaking ties by coverage. No recommendation is
-issued without hits. Memory figures describe hypothetical asset bytes.
-Actual metadata, model tables, journal storage and lead samples can grow
-with trace length. Review history across runs before choosing a budget.
+## Try Shadow Mode in one minute
 
-## Cloud development
+1. Download the portable app and the sample trace above.
+2. Open FrameLab and select **Trace dashboard**. Keep the console open while the local viewer runs.
+3. Enter **Demo** as the game and **Route** as the scenario. Leave **Shadow** selected.
+4. Choose `route.jsonl` and select **Analyze trace**.
 
-From /workspace/FrameLab run bash setup.sh, then source env.sh for the
-isolated Rust and MinGW tools. Run cargo test --locked and cargo build
---release --locked. Start target/release/framelab for the dashboard or run
-target/release/framelab replay Test Route examples/route.jsonl for JSON.
-Run bash package.sh for the Windows x64 executable, NSIS installer and
-SHA-256 checksums in dist. The Linux build cannot validate Windows ETW or
-installation. Windows artifacts are unsigned.
+Expect **5 reads** and **1 storage-correlated stutter**. Sequential prediction gets three next reads right, misses the jump back to the beginning, and leaves its last prediction pending. The sample contains only metadata. No game files are required.
+
+## Capture a live session
+
+> [!WARNING]
+> Use only offline games that explicitly permit monitoring and asset reads. Avoid protected titles and online matches. FrameLab uses Windows tracing without game injection, memory modification or drivers. Anti-cheat compatibility is unverified.
+
+1. Launch the game, then open FrameLab or click **Refresh**. Check the executable and PID. Detection ranks likely game windows using installation paths and executable names.
+2. Name a repeatable scenario, such as a walk from a checkpoint to a town gate. Select **Shadow** and click **Start session** before loading the level.
+3. Follow the route and click **Stop**. Open the saved JSON report in **Trace dashboard** to review charts and compare runs.
+
+FrameLab saves reports, traces and prediction journals under `%LOCALAPPDATA%\.framelab`. Portable builds also write here. Review paths for private information before sharing logs.
+
+<details>
+<summary>View the native Windows session controls</summary>
+
+![FrameLab native window with game selection, scenario, mode, consent controls and session output](docs/windows.png)
+
+*Windows executable shown under Wine.*
+</details>
+
+## Pick a mode
+
+| Mode | What it does | Extra asset reads |
+| --- | --- | --- |
+| **Shadow** · default | Scores forecasts against later requests and simulates cache budgets | None |
+| Learning | Records a trace for later replay | None |
+| Assisted | Reads predicted regions when the recent hybrid hit score reaches 90% | Opt-in |
+| Adaptive | Adjusts read size with confidence and pauses new submissions for 500 ms after a slow frame | Opt-in |
+| Benchmark | Alternates FrameLab prefetch off, on, on, off for 30 seconds each | Opt-in during enabled periods |
+
+Only the native session window can start physical prefetching. Choose a narrow local asset folder and confirm each session. Trace imports and command-line replay never preload assets. The worker caps each read at 256 KiB and sustained payload at 16 MiB/s. Additional I/O can hurt performance.
+
+## Read the results
+
+- **Prediction quality** ranks sequential, frequency, recency, Markov, time-series and hybrid models by F1. Precision measures how often forecasts were right. Recall measures how many real reads were predicted. Lead time shows how early the correct forecasts arrived.
+- **Cache coverage** compares FIFO and LRU from 128 MiB to 4 GiB. FrameLab recommends the smallest size reaching 95% of the best simulated coverage. It does not reserve that memory.
+- **Frame timing** associates file reads with DXGI submission intervals of at least 33 ms. A read in a slow frame does not prove a disk stall. The OS may already have cached the data.
+- **Benchmark results** include median and p99 intervals, spike counts and prefetch bytes. Repeat the same route under matched conditions. Windows can retain cached data between periods. Only controlled trials can establish a benefit.
+
+## Troubleshooting and development
+
+| Symptom | What to check |
+| --- | --- |
+| No reads appear | Verify the PID and start before files open. Memory-mapped I/O and existing handles can be missed. |
+| Windows denies tracing access | Check [ETW permissions](WINDOWS.md) or import an existing trace. Keep security controls enabled. |
+| No frame samples | The capture expects DXGI Present events. Other graphics paths may produce no usable samples. |
+| No physical reads | Check the selected folder, supported file types, confidence score and rejection counters. |
+
+[CLI, trace format and build instructions](docs/REFERENCE.md) · [Windows design, sources and validation checklist](WINDOWS.md) · [All releases](https://github.com/s3nafps/FrameLab/releases)
+
+Build from source with Rust 1.88 and Cargo. On Windows, running without arguments opens the native session window.
+
+```sh
+cargo test --locked
+cargo run --release --locked
+```
+
+The native window and replay have been exercised under Wine. Real Windows ETW capture, installer behavior and controlled game benchmarks still require validation.

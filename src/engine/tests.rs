@@ -248,10 +248,36 @@ fn benchmark_uses_supplied_frame_labels_only() {
     let r = e.report();
     assert_eq!(
         r["benchmark"]["enabled"],
-        json!({"frames":2,"median_ms":15.0})
+        json!({"frames":2,"median_ms":15.0,"p99_ms":20.0,"spikes":0})
     );
     assert_eq!(
         r["benchmark"]["disabled"],
-        json!({"frames":1,"median_ms":12.0})
+        json!({"frames":1,"median_ms":12.0,"p99_ms":12.0,"spikes":0})
     );
+}
+
+#[test]
+fn adaptive_backs_off_after_a_slow_frame() {
+    let mut e = Engine::new(Vec::new(), Mode::Adaptive, false);
+    for i in 0..12 {
+        e.observe(read(i, 0)).unwrap();
+    }
+    assert!(e.caches[0].used > 0);
+    e.observe(Event::Frame {
+        us: 40_000,
+        frame_us: 40_000,
+        arm: None,
+    })
+    .unwrap();
+    e.observe(read(50_000, 0)).unwrap();
+    e.observe(read(550_000, 0)).unwrap();
+    let admissions: Vec<_> = std::str::from_utf8(&e.log)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            let row: Value = serde_json::from_str(line).unwrap();
+            row["admit"].as_bool()
+        })
+        .collect();
+    assert!(admissions.ends_with(&[true, false, true]));
 }
