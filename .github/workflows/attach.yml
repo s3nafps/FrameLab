@@ -1,0 +1,24 @@
+name: Attach verified Windows downloads
+on:
+  push:
+    branches: [downloads/v0.2.0]
+    paths: [.github/workflows/attach.yml]
+permissions:
+  contents: write
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch immutable build and verify all files
+        run: |
+          for file in FrameLab.exe FrameLab-Setup.exe SHA256SUMS route.jsonl; do
+            curl -fsSL "https://raw.githubusercontent.com/s3nafps/FrameLab/7835455134c0a80b67322c223e8e9b89db14482d/$file" -o "$file"
+          done
+          echo '03f88d4e957d52cb5c12210f64e511dfbb352195a87aedf5def106f9d7adfa45  SHA256SUMS' | sha256sum -c -
+          echo '9f6f34f1a9edf74e9aa70217ef439b6f6014a8bd096cdfaae425edbfd49ad655  route.jsonl' | sha256sum -c -
+          sha256sum -c SHA256SUMS
+      - name: Attach files to the v0.2.0 draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload v0.2.0 -R s3nafps/FrameLab FrameLab.exe FrameLab-Setup.exe SHA256SUMS route.jsonl
